@@ -1,0 +1,71 @@
+name: geourbano
+
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    container_name: geourbano-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-geourbano}
+      POSTGRES_USER: ${POSTGRES_USER:-geourbano}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-geourbano_dev}
+      TZ: America/Sao_Paulo
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - geourbano-net
+
+  geoserver:
+    image: docker.osgeo.org/geoserver:2.25.2
+    container_name: geourbano-geoserver
+    environment:
+      GEOSERVER_DATA_DIR: /opt/geoserver_data
+      GEOSERVER_ADMIN_USER: ${GEOSERVER_ADMIN_USER:-admin}
+      GEOSERVER_ADMIN_PASSWORD: ${GEOSERVER_ADMIN_PASSWORD:-geoserver}
+      SKIP_DEMO_DATA: "true"
+      HEALTHCHECK_URL: http://localhost:8080/geoserver/web/wicket/resource/org.geoserver.web.GeoServerBasePage/img/logo.png
+      EXTRA_JAVA_OPTS: "-Xms512m -Xmx1g"
+      TZ: America/Sao_Paulo
+    ports:
+      - "${GEOSERVER_PORT:-8080}:8080"
+    volumes:
+      - geoserver_data:/opt/geoserver_data
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/geoserver/web/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 30
+      start_period: 120s
+    networks:
+      - geourbano-net
+
+  adminer:
+    image: adminer:4.8.1
+    container_name: geourbano-adminer
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "${ADMINER_PORT:-8081}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - geourbano-net
+
+volumes:
+  pgdata:
+  geoserver_data:
+
+networks:
+  geourbano-net:
+    driver: bridge

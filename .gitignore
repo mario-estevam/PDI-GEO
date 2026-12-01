@@ -1,0 +1,31 @@
+# Ambiente
+.env
+.env.*
+!.env.example
+
+# Dados locais e volumes
+pgdata/
+geoserver_data/
+*.log
+
+# Java
+target/
+*.class
+*.jar
+.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Node/frontend
+node_modules/
+dist/
+
+# Sistema
+.DS_Store
+Thumbs.db
+
+# Evidencias temporarias
+docs/evidencias/tmp/

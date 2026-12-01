@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: geourbano-backend
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/geourbano}
+    username: ${SPRING_DATASOURCE_USERNAME:geourbano}
+    password: ${SPRING_DATASOURCE_PASSWORD:geourbano_dev}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+    contexts: ${LIQUIBASE_CONTEXTS:seed}
+
+server:
+  port: 8082
