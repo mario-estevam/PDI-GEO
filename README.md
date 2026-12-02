@@ -9,7 +9,7 @@ Análise de Conformidade Urbanística e Cadastral com PostGIS, Java e GeoServer.
 | Banco | PostGIS 16-3.4 |
 | Migrações | Liquibase |
 | Middleware OGC | GeoServer 2.25.x |
-| Java | Java 21 + Spring Boot 3.3 + Hibernate Spatial + JTS + GeoTools |
+| Java | Java 17 + Spring Boot 3.3 + Hibernate Spatial + JTS + GeoTools |
 | Visualização | WMS/WFS + Leaflet |
 | Infraestrutura | Docker Compose |
 
@@ -56,7 +56,7 @@ Documentação, plano, requisitos e relatórios ficam fora do repositório (na r
    .\mvnw.cmd spring-boot:run
    ```
 
-   Requisitos para o backend: JDK 21 e Maven 3.9+ (gere o wrapper com `mvn -N wrapper:wrapper` se necessário).
+   Requisitos para o backend: JDK 17. O `.\mvnw.cmd` baixa o Maven automaticamente; garanta que `JAVA_HOME` aponte para um JDK 17.
 
 4. Acesse:
 

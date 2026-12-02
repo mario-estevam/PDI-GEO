@@ -18,7 +18,7 @@
     <description>GeoUrbano - analise de conformidade urbanistica e cadastral</description>
 
     <properties>
-        <java.version>21</java.version>
+        <java.version>17</java.version>
         <jts.version>1.20.0</jts.version>
     </properties>
 
