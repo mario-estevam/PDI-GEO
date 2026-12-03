@@ -63,6 +63,24 @@ Documentação, plano, requisitos e relatórios ficam fora do repositório (na r
    - Adminer: http://localhost:8081
    - GeoServer: http://localhost:8080/geoserver
    - Backend: http://localhost:8082
+   - Swagger UI: http://localhost:8082/swagger-ui/index.html
+
+## API
+
+- `GET /api/lotes/{codigo}/analise-urbanistica` — laudo GeoJSON com status, regras, áreas e restrições.
+- `POST /api/lotes/{codigo}/envelope-construtivel` — envelope construtível com recuos direcionais.
+- `POST /api/validar-geometria` — valida um GeoJSON com JTS e devolve a versão corrigida quando inválida.
+
+A saída GeoJSON permanece em SRID 31983 nesta fase; a reprojeção para 4326 será feita com GeoTools na ET-05.
+
+## Testes
+
+```powershell
+cd backend
+.\mvnw.cmd test
+```
+
+Requer JDK 17 e Docker em execução (Testcontainers sobe um PostGIS 16-3.4 e aplica o seed via Liquibase).
 
 ## Migrações (Liquibase)
 
@@ -80,6 +98,8 @@ cd backend
 .\mvnw.cmd spring-boot:run
 ```
 
+Ao aplicar contextos específicos com a Liquibase CLI, aponte o `--search-path` para `backend/src/main/resources` e use `--changelog-file=db/changelog/db.changelog-master.yaml`. Assim o FILENAME gravado é o mesmo do backend (`db/changelog/changes/...`) e o Liquibase não tenta reaplicar changesets já executados.
+
 ## SQL de estudo
 
 - `sql/caderno/` — consultas do caderno.
@@ -93,4 +113,5 @@ cd backend
 - ET-01R: refatoração code-only + Liquibase concluída.
 - ET-02: predicados topológicos e as 6 regras urbanísticas concluídos.
 - ET-03: índices GIST, índice parcial, CLUSTER e benchmark p50/p95 concluídos.
-- ET-04: próxima etapa, com o núcleo Java (Hibernate Spatial, JTS e API GeoJSON).
+- ET-04: núcleo Java concluído (Hibernate Spatial, JTS, API GeoJSON, Swagger e testes).
+- ET-05: próxima etapa — GeoTools, paridade SQL × JTS, GeoServer (WMS/WFS/SLD) e caderno v1.0.
