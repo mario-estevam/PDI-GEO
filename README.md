@@ -91,4 +91,6 @@ cd backend
 - ET-00: preparação do workspace concluída.
 - ET-01: fundação Docker, schema, seed e baseline concluídos.
 - ET-01R: refatoração code-only + Liquibase concluída.
-- ET-02: próxima etapa, com predicados topológicos e as 6 regras urbanísticas.
+- ET-02: predicados topológicos e as 6 regras urbanísticas concluídos.
+- ET-03: índices GIST, índice parcial, CLUSTER e benchmark p50/p95 concluídos.
+- ET-04: próxima etapa, com o núcleo Java (Hibernate Spatial, JTS e API GeoJSON).

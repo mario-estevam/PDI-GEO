@@ -406,18 +406,81 @@ LIMIT 1;
 
 ---
 
-## 10. Índices espaciais (GIST)
+## 10. Índices espaciais (GIST) e performance
 
-Um índice **GIST (Generalized Search Tree)** acelera predicados como `ST_Intersects` e `ST_DWithin` usando o **bounding box** de cada geometria. Sem ele, o PostGIS faz *Seq Scan* (varre tudo) e compara geometria por geometria — o que ficou evidente no baseline.
+### 10.1 Por que GIST
+
+Um índice **GIST (Generalized Search Tree)** acelera predicados como `ST_Intersects` e `ST_DWithin` usando o **bounding box** de cada geometria. Sem ele, o PostGIS faz *Seq Scan* (varre tudo) e compara geometria por geometria — o que ficou evidente no baseline (ET-01R).
 
 ```sql
 CREATE INDEX idx_lotes_geom ON lotes USING GIST (geom);
 ```
 
-- **Antes:** `Parallel Seq Scan` (baseline ~1,2 s para risco × 300 mil lotes).
-- **Depois (ET-03):** espera-se *Bitmap Index Scan* e latência na casa dos milissegundos.
+- **Antes:** `Parallel Seq Scan` (baseline de 1283 ms para risco × 300 mil lotes).
+- **Depois (ET-03):** `Bitmap Index Scan`/`Index Scan` com latência na casa dos milissegundos em filtros seletivos.
 
 > O caderno registra o plano `EXPLAIN (ANALYZE, BUFFERS)` antes e depois para comprovar o uso do índice.
+
+### 10.2 Índices do projeto (changeset `005-indices-gist.sql`)
+
+| Tipo | Índices |
+|---|---|
+| GIST (geometria) | `idx_bairros_geom`, `idx_quadras_geom`, `idx_zoneamento_geom`, `idx_lotes_geom`, `idx_edificacoes_geom`, `idx_areas_risco_geom`, `idx_areas_verdes_geom`, `idx_lotes_inconsistentes_geom` |
+| btree (relacionamentos) | `idx_quadras_bairro`, `idx_lotes_bairro`, `idx_lotes_quadra`, `idx_edificacoes_lote` |
+| GIST parcial | `idx_lotes_geom_bairro_01` em `lotes(geom) WHERE bairro_id = 1` |
+
+Após a criação: `CLUSTER lotes USING idx_lotes_geom` e `VACUUM ANALYZE` (fora da transação do Liquibase).
+
+### 10.3 EXPLAIN antes × depois (resumo)
+
+| Query | Antes (baseline) | Depois (GIST) |
+|---|---|---|
+| Q1 risco × lotes | `Parallel Seq Scan`, 1283 ms | `Bitmap Index Scan`, ~622 ms |
+| Q2 zoneamento × lotes | `Parallel Seq Scan`, 918 ms | `Index Scan`, ~371 ms |
+| Q3 análise de um lote | `Seq Scan` nas camadas, 0,498 ms | `Index Scan` em 4 índices, 0,398 ms |
+| Q5 viewport (bbox) | `Parallel Seq Scan`, ~45 ms | `Bitmap Index Scan`, ~1,8 ms |
+
+A galeria completa está em `docs/evidencias/etapa-03-galeria-explain.md` (fora do repositório).
+
+### 10.4 Índice parcial por bairro
+
+O índice parcial só indexa as linhas do bairro 1, ficando menor que o índice total. O planejador o escolhe quando a consulta filtra `bairro_id = 1`:
+
+```sql
+-- Q4: risco no bairro 1
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT count(*)
+FROM lotes l
+JOIN areas_risco r ON ST_Intersects(l.geom, r.geom)
+WHERE l.bairro_id = 1;
+-- Index Scan using idx_lotes_geom_bairro_01 (~22 ms para 11.157 lotes)
+```
+
+### 10.5 Quando o índice não resolve tudo
+
+O índice acelera o **acesso**, mas não elimina o custo de **processar muitas linhas de saída**:
+
+- Q1 (risco × lotes) devolve ~97 mil interseções reais, porque as 3 áreas de risco cobrem ~32% da área urbana.
+- Q2 (zoneamento × lotes) devolve os 300 mil lotes, porque o zoneamento cobre toda a cidade.
+
+Nesses casos o ganho é de 26%–35% (emulação sem índice) ou 52%–60% (baseline histórico). O ganho ≥90% aparece em filtros seletivos, como o viewport Q5 (97%).
+
+### 10.6 Latência p50/p95 (5 execuções, ET-03)
+
+| Query | p50 com índice | p95 com índice | p95 sem índice | Ganho p95 |
+|---|---|---|---|---|
+| Q1 risco × lotes | 611,8 ms | 681,1 ms | 1051,4 ms | 35,2% |
+| Q2 zoneamento × lotes | 303,4 ms | 339,0 ms | 456,0 ms | 25,7% |
+| Q3 análise de um lote | 0,700 ms | **0,885 ms** | — | — |
+| Q4 índice parcial bairro 1 | 16,4 ms | 22,8 ms | — | — |
+| Q5 viewport bbox bairro 1 | 1,068 ms | **1,236 ms** | 41,3 ms | **97,0%** |
+| Q6 busca de lote por geometria | 0,108 ms | 0,191 ms | — | — |
+
+> Gate ET-03: p95 < 100 ms na análise de um lote (0,885 ms) e redução ≥ 90% em filtro seletivo (97,0%).
+
+### 10.7 `ST_Subdivide` (opção avaliada)
+
+`ST_Subdivide` reduz o bounding box de polígonos grandes e pode ajudar camadas com muitos vértices. Não foi aplicado: os polígonos de risco são poucos e simples, e o custo dominante é a cardinalidade de saída. Fica documentado como opção futura.
 
 ---
 
@@ -443,6 +506,8 @@ CREATE INDEX idx_lotes_geom ON lotes USING GIST (geom);
 - `01_projecoes_e_formatos.sql` — v0.1 (projeções, `geometry` × `geography`, conversões).
 - `02_predicados_topologicos.sql` — v0.5 (predicados DE-9IM, P01–P10).
 - `03_regras_urbanisticas.sql` — v0.5 (as 6 regras R1–R6 + envelope R7).
+- `04_performance_indices.sql` — v0.8 (índices GIST, índice parcial, EXPLAIN e p50/p95).
 - `../tests/01_regras_urbanisticas.sql` — asserts com valores de ouro (suíte verde, 14/14).
 - `../benchmarks/00_baseline.sql` — baseline antes dos índices.
-- Próximo: `04_performance_indices.sql` (v0.8, ET-03).
+- `../benchmarks/01_apos_indices.sql` — benchmark depois dos índices (6 workloads, 5 execuções, p50/p95).
+- Próximo: consolidação v1.0 na ET-05 (paridade SQL × JTS).
