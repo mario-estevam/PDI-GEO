@@ -173,7 +173,25 @@ SELECT ST_Relate(a.geom, b.geom) AS matriz_de9im
 FROM lotes a, lotes b
 WHERE a.codigo = 'Bairro 01-Q001-L001'
   AND b.codigo = 'Bairro 01-Q001-L002';
+-- FF2F11212 (fronteiras se tocam)
 ```
+
+### 5.2 Resultados no cadastro (lote de referência)
+
+As queries executáveis estão em `02_predicados_topologicos.sql` (P01–P10). Resultados de ouro:
+
+| Query | Predicado | Par avaliado | Resultado |
+|---|---|---|---|
+| P01 | `ST_Intersects` | lote 001 × zona | `true` (ZR1) |
+| P02 | `ST_Contains` | quadra × lote | `true` |
+| P03 | `ST_Within` | lote × zona | `true` |
+| P04 | `ST_Touches` | lote 001 × lote 002 | `true` |
+| P05 | `ST_Overlaps` | lote 002 × `-OV` | `true`, 162 m² |
+| P06 | `ST_Crosses` | eixo × lote | `true` |
+| P07 | `ST_Disjoint` | lote 001 × lote 30 | `true` |
+| P08 | `ST_Equals` | geometria × ela mesma | `true` |
+| P09 | `ST_Covers`/`ST_CoveredBy` | quadra × lote | `true` |
+| P10 | `ST_Relate` | lote 001 × 002 | `FF2F11212` |
 
 ---
 
@@ -203,9 +221,132 @@ WHERE codigo = 'Bairro 01-Q001-L001';
 
 ---
 
-## 7. Construção e conversão de geometrias
+## 7. As 6 regras urbanísticas
 
-### 7.1 Construção
+As 6 regras combinam os predicados topológicos e a álgebra de negócio para produzir o laudo de conformidade de um lote. As queries executáveis estão em `03_regras_urbanisticas.sql` (R1–R7) e os asserts em `sql/tests/01_regras_urbanisticas.sql`.
+
+**Lote de referência:** `Bairro 01-Q001-L001` — 18 m × 18 m (324 m²), uso `residencial`, zona **ZR1**.
+
+| Regra | O que calcula | Valor de ouro (lote 001) |
+|---|---|---|
+| R1 uso do solo | `uso_atual` pertence a `usos_permitidos` da zona | `true` (residencial ∈ ZR1) |
+| R2 TO/CA | TO = área ocupada / área do lote; CA = área construída / área do lote | TO 0, CA 0 (sem edificação) |
+| R3 recuos | recuo frontal / lateral / fundo + distância ao eixo viário | 5 / 2 / 3 m; eixo a 10 m |
+| R4 risco | percentual de sobreposição com área de risco | deslizamento alto, 100% |
+| R5 integridade | validade, sobreposição, edificação fora, vazio na quadra | válido; 0; 0; 0 m² |
+| R6 área verde | distância mínima a área verde ≤ 300 m | 243,24 m (`true`) |
+| R7 envelope | `ST_Buffer` negativo com o menor recuo | 196 m² (14 × 14) |
+
+### 7.1 R1 — Uso do solo
+
+Cruza o lote com o zoneamento (`ST_Intersects`) e verifica se o uso atual está na lista de usos permitidos da zona.
+
+```sql
+SELECT l.uso_atual, z.zona, l.uso_atual = ANY (z.usos_permitidos) AS uso_permitido
+FROM lotes l
+JOIN zoneamento z ON ST_Intersects(l.geom, z.geom)
+WHERE l.codigo = 'Bairro 01-Q001-L001';
+-- residencial | ZR1 | true
+```
+
+### 7.2 R2 — Taxa de ocupação e coeficiente de aproveitamento
+
+A **taxa de ocupação (TO)** mede quanto do lote é coberto pela projeção das edificações; o **coeficiente de aproveitamento (CA)** mede a área construída total (incluindo pavimentos) em relação à área do lote.
+
+- `TO = Σ ST_Area(ST_Intersection(edif, lote)) / ST_Area(lote)`
+- `CA = Σ edificacoes.area_construida_m2 / ST_Area(lote)`
+
+```sql
+SELECT
+    ROUND((SUM(ST_Area(ST_Intersection(e.geom, l.geom))) / ST_Area(l.geom))::numeric, 4) AS to_calc,
+    z.taxa_ocupacao_max,
+    ROUND((SUM(e.area_construida_m2) / ST_Area(l.geom))::numeric, 4) AS ca_calc,
+    z.coeficiente_aproveitamento_max
+FROM lotes l
+JOIN zoneamento z ON ST_Intersects(l.geom, z.geom)
+LEFT JOIN edificacoes e ON e.lote_id = l.id AND e.fora_do_lote = false
+WHERE l.codigo = 'Bairro 01-Q001-L001'
+GROUP BY l.geom, z.taxa_ocupacao_max, z.coeficiente_aproveitamento_max;
+-- to_calc 0 | ca_calc 0 (lote sem edificação)
+```
+
+> Caso de borda: o lote `Bairro 01-Q001-L006` tem edificação com pegada de 81 m² e área construída de 567 m², resultando em TO 0,25 (ok) e **CA 1,75 > 1,00** (excede o limite de ZR1).
+
+### 7.3 R3 — Recuos e afastamentos
+
+Os recuos (frontal, lateral e fundo) vêm do zoneamento e medem o afastamento mínimo da edificação em relação aos limites do lote. A distância ao eixo viário mais próximo (`ST_Distance`) referencia o recuo frontal.
+
+```sql
+SELECT z.recuo_frontal_m, z.recuo_lateral_m, z.recuo_fundo_m,
+       MIN(ST_Distance(l.geom, v.geom)) AS distancia_eixo_m
+FROM lotes l
+JOIN zoneamento z ON ST_Intersects(l.geom, z.geom)
+CROSS JOIN eixos_viarios v
+WHERE l.codigo = 'Bairro 01-Q001-L001'
+GROUP BY z.recuo_frontal_m, z.recuo_lateral_m, z.recuo_fundo_m;
+-- 5 | 2 | 3 | 10
+```
+
+### 7.4 R4 — Lote em área de risco
+
+`ST_Intersects` encontra as áreas de risco que tocam o lote; `ST_Intersection` quantifica o percentual de sobreposição para graduar a restrição.
+
+```sql
+SELECT r.tipo, r.grau,
+       ROUND((ST_Area(ST_Intersection(l.geom, r.geom)) / ST_Area(l.geom) * 100)::numeric, 2) AS pct
+FROM lotes l
+JOIN areas_risco r ON ST_Intersects(l.geom, r.geom)
+WHERE l.codigo = 'Bairro 01-Q001-L001';
+-- deslizamento | alto | 100.00
+```
+
+### 7.5 R5 — Integridade cadastral
+
+Quatro verificações: validade da geometria (`ST_IsValid`), sobreposição com lotes inconsistentes (`ST_Overlaps`), edificação fora do lote (`fora_do_lote`) e vazios na quadra (`ST_Difference` entre a quadra e a união dos lotes).
+
+```sql
+-- Vazio na quadra: area da quadra nao coberta pelos lotes
+SELECT q.codigo,
+       ROUND((ST_Area(q.geom) - ST_Area(ST_Union(l.geom)))::numeric, 2) AS vazio_m2
+FROM quadras q
+JOIN lotes l ON l.quadra_id = q.id
+WHERE q.codigo = 'Bairro 01-Q001'
+GROUP BY q.codigo, q.geom;
+-- Bairro 01-Q001 | 0.00
+```
+
+### 7.6 R6 — Área verde acessível
+
+Mede a distância mínima do lote a qualquer área verde e valida o limite de acessibilidade (300 m), usando `ST_DWithin` quando o objetivo é filtrar (com índice) e `ST_Distance` quando o objetivo é medir.
+
+```sql
+SELECT ROUND(MIN(ST_Distance(l.geom, a.geom))::numeric, 2) AS dist_min_m,
+       MIN(ST_Distance(l.geom, a.geom)) <= 300 AS dentro_de_300m
+FROM lotes l CROSS JOIN areas_verdes a
+WHERE l.codigo = 'Bairro 01-Q001-L001'
+GROUP BY l.codigo;
+-- 243.24 | true
+```
+
+### 7.7 R7 (extra) — Envelope construtível
+
+Aplica os recuos encolhendo o lote com `ST_Buffer` negativo. Como o lote de referência tem 18 × 18 m e o recuo lateral de ZR1 é 2 m, o envelope resulta em 14 × 14 m = 196 m².
+
+```sql
+SELECT ROUND(ST_Area(ST_Buffer(l.geom, -z.recuo_lateral_m))::numeric, 2) AS area_envelope_m2
+FROM lotes l
+JOIN zoneamento z ON ST_Intersects(l.geom, z.geom)
+WHERE l.codigo = 'Bairro 01-Q001-L001';
+-- 196.00
+```
+
+> O envelope direcional (recuos frontal/lateral/fundo distintos) é resolvido em JTS na ET-04 e comparado na paridade SQL × JTS.
+
+---
+
+## 8. Construção e conversão de geometrias
+
+### 8.1 Construção
 
 | Função | Resultado |
 |---|---|
@@ -217,7 +358,7 @@ WHERE codigo = 'Bairro 01-Q001-L001';
 
 O seed do projeto usa `ST_MakeEnvelope` para gerar os 300.000 lotes como retângulos.
 
-### 7.2 Conversão de formatos
+### 8.2 Conversão de formatos
 
 | Função | Formato |
 |---|---|
@@ -245,7 +386,7 @@ FROM feature;
 
 ---
 
-## 8. Validação de geometria
+## 9. Validação de geometria
 
 | Função | O que faz |
 |---|---|
@@ -265,7 +406,7 @@ LIMIT 1;
 
 ---
 
-## 9. Índices espaciais (GIST)
+## 10. Índices espaciais (GIST)
 
 Um índice **GIST (Generalized Search Tree)** acelera predicados como `ST_Intersects` e `ST_DWithin` usando o **bounding box** de cada geometria. Sem ele, o PostGIS faz *Seq Scan* (varre tudo) e compara geometria por geometria — o que ficou evidente no baseline.
 
@@ -280,7 +421,7 @@ CREATE INDEX idx_lotes_geom ON lotes USING GIST (geom);
 
 ---
 
-## 10. Glossário rápido
+## 11. Glossário rápido
 
 | Termo | Significado |
 |---|---|
@@ -297,8 +438,11 @@ CREATE INDEX idx_lotes_geom ON lotes USING GIST (geom);
 
 ---
 
-## 11. Referência aos arquivos do caderno
+## 12. Referência aos arquivos do caderno
 
 - `01_projecoes_e_formatos.sql` — v0.1 (projeções, `geometry` × `geography`, conversões).
+- `02_predicados_topologicos.sql` — v0.5 (predicados DE-9IM, P01–P10).
+- `03_regras_urbanisticas.sql` — v0.5 (as 6 regras R1–R6 + envelope R7).
+- `../tests/01_regras_urbanisticas.sql` — asserts com valores de ouro (suíte verde, 14/14).
 - `../benchmarks/00_baseline.sql` — baseline antes dos índices.
-- Próximos: `02_predicados_topologicos.sql` e `03_regras_urbanisticas.sql` (v0.5, ET-02).
+- Próximo: `04_performance_indices.sql` (v0.8, ET-03).
